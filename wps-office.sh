@@ -1,24 +1,26 @@
 #!/usr/bin/env bash
 
 APP=wps-office-cn
-VERSION=$(wget -q https://aur.archlinux.org/cgit/aur.git/plain/PKGBUILD?h=wps-office-cn -O - | grep "pkgver=" | head -1 | cut -c 8-)
-if test -z "$VERSION"; then
-	echo "Failed to resolve WPS version"
-	exit 1
-fi
 
 # CREATE A TEMPORARY DIRECTORY
-mkdir -p tmp
-cd tmp
+mkdir -p tmp && cd tmp || exit 1
 
-WPS_DOWNLOAD_BASE_URL=$(wget -q https://aur.archlinux.org/packages/wps-office-cn -O - | grep -Eo "(http|https)://[a-zA-Z0-9./?=_%:-]*" | grep -i "amd64.deb" | head -1)
+WPS_DOWNLOAD_BASE_URL="${WPS_DEB_URL:-}"
+if test -z "$WPS_DOWNLOAD_BASE_URL"; then
+	WPS_DOWNLOAD_BASE_URL=$(wget -q https://aur.archlinux.org/packages/wps-office-cn -O - | grep -Eo "(http|https)://[a-zA-Z0-9./?=_%:-]*" | grep -i "amd64.deb" | head -1)
+fi
 if test -z "$WPS_DOWNLOAD_BASE_URL"; then
 	echo "Failed to resolve WPS download URL"
 	exit 1
 fi
 WPS_DOWNLOAD_BASE_URL="${WPS_DOWNLOAD_BASE_URL%%\?*}"
-WPS_DOWNLOAD_URI="${WPS_DOWNLOAD_BASE_URL#https://wps-linux-personal.wpscdn.cn}"
-# https://aur.archlinux.org/cgit/aur.git/plain/PKGBUILD?h=wps-office-cn
+WPS_DOWNLOAD_ORIGIN=https://wps-linux-personal.wpscdn.cn
+if [[ "$WPS_DOWNLOAD_BASE_URL" != "$WPS_DOWNLOAD_ORIGIN/"*.deb ]]; then
+	echo "Expected a DEB URL from $WPS_DOWNLOAD_ORIGIN" >&2
+	exit 1
+fi
+WPS_DOWNLOAD_URI="${WPS_DOWNLOAD_BASE_URL#"$WPS_DOWNLOAD_ORIGIN"}"
+# Download parameters used by https://www.wps.cn/product/wpslinux
 WPS_DOWNLOAD_SECURITY_KEY="7f8faaaa468174dc1c9cd62e5f218a5b"
 WPS_DOWNLOAD_T=$(date '+%s')
 WPS_DOWNLOAD_K=$(printf '%s' "${WPS_DOWNLOAD_SECURITY_KEY}${WPS_DOWNLOAD_URI}${WPS_DOWNLOAD_T}" | md5sum | cut -d ' ' -f 1)
@@ -43,6 +45,19 @@ chmod a+x ./pkgforge-appimagetool ./pkg2appimage
 rm -f ./recipe.yml
 
 wget "$WPS_DOWNLOAD_URL" -O upstream-wps-office.deb || exit 1
+WPS_PACKAGE=$(dpkg-deb -f upstream-wps-office.deb Package) || exit 1
+WPS_ARCH=$(dpkg-deb -f upstream-wps-office.deb Architecture) || exit 1
+WPS_DEB_VERSION=$(dpkg-deb -f upstream-wps-office.deb Version) || exit 1
+if [[ "$WPS_PACKAGE" != wps-office || "$WPS_ARCH" != amd64 ]]; then
+	echo "Expected wps-office for amd64, got $WPS_PACKAGE for $WPS_ARCH" >&2
+	exit 1
+fi
+if [[ ! "$WPS_DEB_VERSION" =~ ^([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)([.+~-]|$) ]]; then
+	echo "Unexpected WPS DEB version: $WPS_DEB_VERSION" >&2
+	exit 1
+fi
+VERSION="${BASH_REMATCH[1]}"
+echo "Packaging WPS Office $VERSION (DEB version: $WPS_DEB_VERSION)"
 
 # CREATING THE HEAD OF THE RECIPE
 cat >> recipe.yml << 'EOF'
@@ -57,8 +72,7 @@ ingredients:
     - deb http://security.debian.org/debian-security/ bookworm-security main contrib non-free
     - deb http://ftp.debian.org/debian/ bookworm-updates main contrib non-free
   script:
-    - URL="WPS_DOWNLOAD_BASE_URL_PLACEHOLDER?t=WPS_DOWNLOAD_T_PLACEHOLDER$(printf '\046')k=WPS_DOWNLOAD_K_PLACEHOLDER"
-    - wget "$URL" -O wps-office.deb
+    - cp ../upstream-wps-office.deb wps-office.deb
     # http://kdl.cc.ksosoft.com/wps-community/download/fonts/wps-office-fonts_1.0_all.deb
     - wget https://repo.debiancn.org/pool/main/w/wps-office-fonts/wps-office-fonts_1.0_all.deb -O wps-office-fonts.deb
   packages:
@@ -93,9 +107,6 @@ script:
   - sed -i '3i currdir="$(dirname "$(readlink -f "${0}")")" ' ./usr/bin/wpspdf
   - sed -i 's|gInstallPath=/opt/kingsoft/wps-office|gInstallPath=$currdir/../../opt/kingsoft/wps-office|' ./usr/bin/wpspdf
 EOF
-sed -i "s|WPS_DOWNLOAD_BASE_URL_PLACEHOLDER|$WPS_DOWNLOAD_BASE_URL|g" recipe.yml
-sed -i "s|WPS_DOWNLOAD_T_PLACEHOLDER|$WPS_DOWNLOAD_T|g" recipe.yml
-sed -i "s|WPS_DOWNLOAD_K_PLACEHOLDER|$WPS_DOWNLOAD_K|g" recipe.yml
 
 # DOWNLOAD ALL THE NEEDED PACKAGES AND COMPILE THE APPDIR
 if ! ./pkg2appimage ./recipe.yml 2> >(grep -v 'libselinux.so.1: no version information available' >&2); then

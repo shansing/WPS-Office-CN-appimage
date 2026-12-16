@@ -7,6 +7,11 @@ on:
   schedule:
     - cron: "0 0 1/30 * *"
   workflow_dispatch:
+    inputs:
+      deb_url:
+        description: "Official WPS amd64 DEB URL (leave empty to use AUR)"
+        type: string
+        required: false
 
 jobs:
   build:
@@ -19,6 +24,7 @@ jobs:
       env:
         # Run pkg2appimage without a FUSE mount.
         APPIMAGE_EXTRACT_AND_RUN: "1"
+        WPS_DEB_URL: ${{ inputs.deb_url }}
       run: |
         sudo apt update && sudo apt install desktop-file-utils appstream
         chmod a+x ./wps-office.sh
